@@ -46,6 +46,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
     def do_HEAD(self): self._proxy("HEAD")
 
     def _proxy(self, method):
+        global acw_tc, cookie_lock
         path = self.path
         body = None
         content_len = int(self.headers.get("Content-Length", 0))
@@ -55,16 +56,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
         headers = {"User-Agent": UA, "Origin": UPSTREAM, "Referer": UPSTREAM + "/"}
         for key, val in self.headers.items():
             lkey = key.lower()
-            if lkey not in ("host", "content-length", "connection", "transfer-encoding"):
+            if lkey not in ("host", "content-length", "connection", "transfer-encoding", "user-agent"):
                 headers[key] = val
         with cookie_lock:
             if acw_tc:
                 headers["Cookie"] = acw_tc
-
+        log.info("PROXY %s %s", method, self.path)
+        
         try:
             with httpx.Client(timeout=300) as c:
                 resp = c.request(method, UPSTREAM + path, headers=headers, content=body, follow_redirects=True)
-
             if resp.status_code == 401 and acw_tc:
                 log.info("401, refreshing cookie...")
                 refresh_cookie()
@@ -73,12 +74,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
                         headers["Cookie"] = acw_tc
                 with httpx.Client(timeout=300) as c2:
                     resp = c2.request(method, UPSTREAM + path, headers=headers, content=body, follow_redirects=True)
-
             for key, val in resp.cookies.items():
                 if key == "acw_tc":
                     with cookie_lock:
                         acw_tc = f"{key}={val}"
-
             self.send_response(resp.status_code)
             for key, val in resp.headers.items():
                 lkey = key.lower()
@@ -92,7 +91,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         except httpx.TimeoutException:
             self._error(504, "upstream timeout")
         except Exception as e:
-            log.error("proxy error: %s", e)
+            log.error("proxy error: %s", e, exc_info=True)
             self._error(502, f"proxy error: {e}")
 
     def _error(self, code, msg):
